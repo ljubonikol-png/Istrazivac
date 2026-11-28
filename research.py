@@ -142,11 +142,12 @@ def fetch(url):
                     continue
                 response.raise_for_status()
                 declared_length = response.headers.get("Content-Length")
-                if declared_length:
+                if declared_length is not None:
                     try:
-                        if int(declared_length) > MAX_RESPONSE_BYTES:
-                            return None, None
-                    except ValueError:
+                        declared_length = int(declared_length)
+                    except (TypeError, ValueError):
+                        return None, None
+                    if declared_length < 0 or declared_length > MAX_RESPONSE_BYTES:
                         return None, None
                 chunks = []
                 total = 0
@@ -233,6 +234,7 @@ def run_crawler(seeds, max_depth, max_pages=MAX_PAGES_DEFAULT):
             t.join(timeout=3)
 # STREAMLIT UI
 # =============================================
+
 
 def main():
     st.set_page_config(page_title="GarbageMan Web Crawler")
