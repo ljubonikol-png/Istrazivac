@@ -112,6 +112,24 @@ class CrawlerHelperTests(unittest.TestCase):
         response.iter_content.assert_called_once_with(chunk_size=4)
         response.close.assert_called_once()
 
+    def test_run_crawler_rejects_invalid_limits_before_opening_archive(self):
+        invalid_cases = [
+            (["https://example.com"], True, 10),
+            (["https://example.com"], -1, 10),
+            (["https://example.com"], 1.5, 10),
+            (["https://example.com"], 1, True),
+            (["https://example.com"], 1, 0),
+            (["https://example.com"], 1, "10"),
+            ([], 1, 10),
+            ("https://example.com", 1, 10),
+        ]
+        for seeds, depth, pages in invalid_cases:
+            with self.subTest(seeds=seeds, depth=depth, pages=pages), \
+                 mock.patch.object(research, "open", create=True) as archive:
+                with self.assertRaises(ValueError):
+                    research.run_crawler(seeds, depth, pages)
+                archive.assert_not_called()
+
     def test_normalize_brackets_ipv6_literal(self):
         self.assertEqual(
             research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"),
