@@ -130,6 +130,14 @@ class CrawlerHelperTests(unittest.TestCase):
                     research.run_crawler(seeds, depth, pages)
                 archive.assert_not_called()
 
+    def test_run_crawler_rejects_invalid_seed_before_opening_archive(self):
+        for seeds in ([None], [""], ["file:///etc/passwd"], ["https://user:pass@example.com"]):
+            with self.subTest(seeds=seeds), \
+                 mock.patch.object(research, "open", create=True) as archive:
+                with self.assertRaisesRegex(ValueError, "every seed"):
+                    research.run_crawler(seeds, 1, 10)
+                archive.assert_not_called()
+
     def test_normalize_brackets_ipv6_literal(self):
         self.assertEqual(
             research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"),
