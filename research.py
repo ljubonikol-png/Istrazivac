@@ -209,6 +209,8 @@ def run_crawler(seeds, max_depth, max_pages=MAX_PAGES_DEFAULT):
         raise ValueError("max_depth must be a non-negative integer")
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages <= 0:
         raise ValueError("max_pages must be a positive integer")
+    if any(not isinstance(seed, str) or normalize_url(seed) is None for seed in seeds):
+        raise ValueError("every seed must be a valid HTTP/HTTPS URL without embedded credentials")
     with visited_lock:
         visited_urls.clear()
     while not task_queue.empty():
