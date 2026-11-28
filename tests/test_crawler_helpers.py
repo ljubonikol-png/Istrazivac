@@ -95,6 +95,23 @@ class CrawlerHelperTests(unittest.TestCase):
         response.close.assert_called_once()
 
 
+    def test_fetch_rejects_streamed_oversize_and_closes_response(self):
+        response = mock.Mock()
+        response.is_redirect = False
+        response.headers = {"Content-Type": "text/plain"}
+        response.raise_for_status = mock.Mock()
+        response.close = mock.Mock()
+        response.iter_content.return_value = [b"12345", b"67890", b"x"]
+        with mock.patch.object(research, "MAX_RESPONSE_BYTES", 10), \
+             mock.patch.object(research, "DOWNLOAD_CHUNK_BYTES", 4), \
+             mock.patch.object(research, "is_public_host", return_value=True), \
+             mock.patch.object(research.requests, "get", return_value=response):
+            data, content_type = research.fetch("https://example.com/stream")
+        self.assertIsNone(data)
+        self.assertIsNone(content_type)
+        response.iter_content.assert_called_once_with(chunk_size=4)
+        response.close.assert_called_once()
+
     def test_normalize_brackets_ipv6_literal(self):
         self.assertEqual(
             research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"),
