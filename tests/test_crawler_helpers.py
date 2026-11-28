@@ -24,6 +24,20 @@ class CrawlerHelperTests(unittest.TestCase):
         with mock.patch.object(research.socket, "getaddrinfo", return_value=[(None, None, None, None, ("127.0.0.1", 0))]):
             self.assertFalse(research.is_public_host("localhost"))
 
+    def test_public_host_rejects_mixed_public_and_private_dns_answers(self):
+        answers = [
+            (None, None, None, None, ("8.8.8.8", 0)),
+            (None, None, None, None, ("10.0.0.1", 0)),
+        ]
+        with mock.patch.object(research.socket, "getaddrinfo", return_value=answers):
+            self.assertFalse(research.is_public_host("mixed.example"))
+
+    def test_public_host_rejects_ipv6_loopback(self):
+        with mock.patch.object(research.socket, "getaddrinfo", return_value=[
+            (None, None, None, None, ("::1", 0, 0, 0)),
+        ]):
+            self.assertFalse(research.is_public_host("localhost"))
+
     def test_public_host_accepts_public_ip(self):
         with unittest.mock.patch.object(research.socket, "getaddrinfo", return_value=[(None, None, None, None, ("8.8.8.8", 0))]):
             self.assertTrue(research.is_public_host("dns.google"))
