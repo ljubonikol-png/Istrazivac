@@ -203,6 +203,12 @@ def worker(max_depth, max_pages, warc_writer):
 
 
 def run_crawler(seeds, max_depth, max_pages=MAX_PAGES_DEFAULT):
+    if not isinstance(seeds, (list, tuple)) or not seeds:
+        raise ValueError("seeds must be a non-empty list or tuple")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 0:
+        raise ValueError("max_depth must be a non-negative integer")
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages <= 0:
+        raise ValueError("max_pages must be a positive integer")
     with visited_lock:
         visited_urls.clear()
     while not task_queue.empty():
