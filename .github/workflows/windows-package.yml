@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
-          Copy-Item research.py README.md SECURITY.md requirements.txt package/
+          Copy-Item -Path @('research.py', 'README.md', 'SECURITY.md', 'requirements.txt') -Destination package/
           Copy-Item -Recurse data package/
           @'
           @echo off
