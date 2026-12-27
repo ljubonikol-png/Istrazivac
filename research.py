@@ -17,7 +17,7 @@ import warnings
 import socket
 import ipaddress
 from datetime import datetime
-from urllib.parse import urljoin
+from urllib.parse import urljoin, quote
 from io import BytesIO
 
 import streamlit as st
