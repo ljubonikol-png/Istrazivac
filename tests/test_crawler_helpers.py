@@ -30,6 +30,11 @@ class CrawlerHelperTests(unittest.TestCase):
                     "https://invalid-.example/"):
             self.assertIsNone(research.normalize_url(url))
 
+    def test_normalize_rejects_ambiguous_or_malformed_authorities(self):
+        for url in ("http://exa mple.com/", "http://example\\\\.com/",
+                    "http://example..com/", "http://example.com\\n.evil/"):
+            self.assertIsNone(research.normalize_url(url))
+
     def test_resolver_rejects_private_or_mixed_answers(self):
         cases = [
             [("127.0.0.1", 0)],
