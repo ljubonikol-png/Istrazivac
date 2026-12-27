@@ -54,9 +54,20 @@ class CrawlerHelperTests(unittest.TestCase):
         self.assertEqual(kwargs["server_hostname"], "example.com")
         self.assertEqual(kwargs["assert_hostname"], "example.com")
         self.assertEqual(kwargs["cert_reqs"], "CERT_REQUIRED")
+        self.assertEqual(pool.urlopen.call_args.args[1], "/test")
         self.assertEqual(pool.urlopen.call_args.kwargs["headers"]["Host"], "example.com")
         response.release_conn.assert_called_once()
         pool.close.assert_called_once()
+
+    def test_preserves_query_string_when_requesting_pinned_ip(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.stream.return_value = [b"ok"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
+            research.fetch("http://example.com/search?q=alpha%20beta&page=2")
+        self.assertEqual(pool.urlopen.call_args.args[1], "/search?q=alpha%20beta&page=2")
 
     def test_http_connects_to_validated_ipv4(self):
         response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
