@@ -21,6 +21,15 @@ class CrawlerHelperTests(unittest.TestCase):
         self.assertEqual(research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"),
                          "https://[2001:4860:4860::8888]/path")
 
+    def test_normalize_converts_idn_hostname_to_ascii(self):
+        self.assertEqual(research.normalize_url("https://пример.рф/путь"),
+                         "https://xn--e1afmkfd.xn--p1ai/путь")
+
+    def test_normalize_rejects_scoped_ipv6_and_invalid_dns_labels(self):
+        for url in ("http://[fe80::1%25eth0]/", "https://-invalid.example/",
+                    "https://invalid-.example/"):
+            self.assertIsNone(research.normalize_url(url))
+
     def test_resolver_rejects_private_or_mixed_answers(self):
         cases = [
             [("127.0.0.1", 0)],
