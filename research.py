@@ -80,12 +80,20 @@ DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 def normalize_url(url):
     try:
-        parsed = requests.utils.urlparse(url.strip())
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        if not isinstance(url, str) or any(ord(char) < 32 or ord(char) == 127 for char in url):
+            return None
+        url = url.strip()
+        parsed = requests.utils.urlparse(url)
+        # Backslashes and whitespace in the authority can be interpreted
+        # differently by URL parsers and HTTP clients; reject them outright.
+        authority = parsed.netloc
+        if any(char.isspace() for char in authority) or "\\\\" in authority:
+            return None
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
             return None
         if parsed.port is not None and parsed.port != (80 if parsed.scheme == "http" else 443):
             return None
-        host = parsed.hostname.rstrip(".")
+        host = parsed.hostname[:-1] if parsed.hostname.endswith(".") else parsed.hostname
         if not host or "%" in host:
             return None
         # Canonicalize DNS names to ASCII IDNA before DNS resolution and HTTP.
