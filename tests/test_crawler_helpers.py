@@ -78,6 +78,17 @@ class CrawlerHelperTests(unittest.TestCase):
             research.fetch("http://example.com/search?q=alpha%20beta&page=2")
         self.assertEqual(pool.urlopen.call_args.args[1], "/search?q=alpha%20beta&page=2")
 
+    def test_unicode_path_and_query_are_percent_encoded_once(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.stream.return_value = [b"ok"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \\
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
+            research.fetch("http://example.com/пут&x=1?q=čaj&next=%20")
+        self.assertEqual(pool.urlopen.call_args.args[1],
+                         "/%D0%BF%D1%83%D1%82&x=1?q=%C4%8Daj&next=%20")
+
     def test_ipv6_target_uses_bracketed_host_header_and_pinned_address(self):
         response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
         response.stream.return_value = [b"ok"]
