@@ -129,8 +129,11 @@ def _pinned_request(current, hostname, address):
                          cert_reqs="CERT_REQUIRED")
     pool = pool_type(**pool_args)
     try:
+        request_target = parsed.path or "/"
+        if parsed.query:
+            request_target += "?" + parsed.query
         response = pool.urlopen(
-            "GET", parsed.path or "/", headers={"Host": hostname, "User-Agent": USER_AGENT},
+            "GET", request_target, headers={"Host": hostname, "User-Agent": USER_AGENT},
             redirect=False, retries=False, preload_content=False,
             timeout=TIMEOUT,
         )
