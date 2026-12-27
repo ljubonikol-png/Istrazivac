@@ -12,6 +12,7 @@ import queue
 import threading
 import hashlib
 import requests
+import urllib3
 import warnings
 import socket
 import ipaddress
@@ -95,18 +96,48 @@ def normalize_url(url):
         return None
 
 
-def is_public_host(hostname):
+def resolve_public_host(hostname, port):
+    """Resolve once and return only a fully validated public address set."""
     try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)}
-        if not addresses:
-            return False
-        for address in addresses:
-            ip = ipaddress.ip_address(address.split("%", 1)[0])
-            if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                return False
-        return True
+        answers = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        addresses = []
+        for item in answers:
+            address = item[4][0].split("%", 1)[0]
+            ip = ipaddress.ip_address(address)
+            if (not ip.is_global or ip.is_private or ip.is_loopback or
+                    ip.is_link_local or ip.is_reserved or ip.is_multicast):
+                return []
+            if address not in addresses:
+                addresses.append(address)
+        return addresses
     except (OSError, ValueError):
-        return False
+        return []
+
+
+def is_public_host(hostname):
+    return bool(resolve_public_host(hostname, 443))
+
+
+def _pinned_request(current, hostname, address):
+    parsed = requests.utils.urlparse(current)
+    port = 443 if parsed.scheme == "https" else 80
+    pool_type = urllib3.HTTPSConnectionPool if parsed.scheme == "https" else urllib3.HTTPConnectionPool
+    pool_args = {"host": address, "port": port, "timeout": TIMEOUT,
+                 "maxsize": 1, "retries": False}
+    if parsed.scheme == "https":
+        pool_args.update(server_hostname=hostname, assert_hostname=hostname,
+                         cert_reqs="CERT_REQUIRED")
+    pool = pool_type(**pool_args)
+    try:
+        response = pool.urlopen(
+            "GET", parsed.path or "/", headers={"Host": hostname, "User-Agent": USER_AGENT},
+            redirect=False, retries=False, preload_content=False,
+            timeout=TIMEOUT,
+        )
+        return pool, response
+    except Exception:
+        pool.close()
+        raise
 
 
 def enqueue_url(url, depth, max_pages):
@@ -126,43 +157,51 @@ def fetch(url):
     if not current:
         return None, None
     for _ in range(6):
-        host = requests.utils.urlparse(current).hostname
-        if not host or not is_public_host(host):
+        parsed = requests.utils.urlparse(current)
+        host = parsed.hostname
+        port = 443 if parsed.scheme == "https" else 80
+        addresses = resolve_public_host(host, port) if host else []
+        if not addresses:
             return None, None
+        pool = response = None
         try:
-            response = requests.get(current, timeout=TIMEOUT, verify=True, allow_redirects=False, headers={"User-Agent": USER_AGENT}, stream=True)
-            try:
-                if response.is_redirect:
-                    location = response.headers.get("Location")
-                    if not location:
-                        return None, None
-                    current = normalize_url(urljoin(current, location))
-                    if not current:
-                        return None, None
+            # Connect to the exact IP validated above; urllib3 performs no DNS lookup.
+            pool, response = _pinned_request(current, host, addresses[0])
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location")
+                if not location:
+                    return None, None
+                current = normalize_url(urljoin(current, location))
+                if not current:
+                    return None, None
+                continue
+            if response.status < 200 or response.status >= 300:
+                return None, None
+            declared_length = response.headers.get("Content-Length")
+            if declared_length is not None:
+                try:
+                    declared_length = int(declared_length)
+                except (TypeError, ValueError):
+                    return None, None
+                if declared_length < 0 or declared_length > MAX_RESPONSE_BYTES:
+                    return None, None
+            chunks = []
+            total = 0
+            for chunk in response.stream(DOWNLOAD_CHUNK_BYTES):
+                if not chunk:
                     continue
-                response.raise_for_status()
-                declared_length = response.headers.get("Content-Length")
-                if declared_length is not None:
-                    try:
-                        declared_length = int(declared_length)
-                    except (TypeError, ValueError):
-                        return None, None
-                    if declared_length < 0 or declared_length > MAX_RESPONSE_BYTES:
-                        return None, None
-                chunks = []
-                total = 0
-                for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_RESPONSE_BYTES:
-                        return None, None
-                    chunks.append(chunk)
-                return b"".join(chunks), response.headers.get("Content-Type", "")
-            finally:
-                response.close()
-        except requests.RequestException:
+                total += len(chunk)
+                if total > MAX_RESPONSE_BYTES:
+                    return None, None
+                chunks.append(chunk)
+            return b"".join(chunks), response.headers.get("Content-Type", "")
+        except (urllib3.exceptions.HTTPError, OSError, ValueError):
             return None, None
+        finally:
+            if response is not None:
+                response.release_conn()
+            if pool is not None:
+                pool.close()
     return None, None
 
 
