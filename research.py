@@ -132,8 +132,9 @@ def _pinned_request(current, hostname, address):
         request_target = parsed.path or "/"
         if parsed.query:
             request_target += "?" + parsed.query
+        host_header = f"[{hostname}]" if ":" in hostname else hostname
         response = pool.urlopen(
-            "GET", request_target, headers={"Host": hostname, "User-Agent": USER_AGENT},
+            "GET", request_target, headers={"Host": host_header, "User-Agent": USER_AGENT},
             redirect=False, retries=False, preload_content=False,
             timeout=TIMEOUT,
         )
