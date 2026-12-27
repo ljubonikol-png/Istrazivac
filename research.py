@@ -95,7 +95,8 @@ def normalize_url(url):
         except ValueError:
             host = host.encode("idna").decode("ascii").lower()
             if len(host) > 253 or any(
-                not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+                not label or len(label) > 63 or label.startswith("-") or label.endswith("-") or
+                any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in label)
                 for label in host.split(".")
             ):
                 return None
