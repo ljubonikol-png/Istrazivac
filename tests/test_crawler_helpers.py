@@ -83,7 +83,7 @@ class CrawlerHelperTests(unittest.TestCase):
         response.stream.return_value = [b"ok"]
         pool = mock.Mock()
         pool.urlopen.return_value = response
-        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \\
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \
              mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
             research.fetch("http://example.com/пут&x=1?q=čaj&next=%20")
         self.assertEqual(pool.urlopen.call_args.args[1],
