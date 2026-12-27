@@ -69,6 +69,17 @@ class CrawlerHelperTests(unittest.TestCase):
             research.fetch("http://example.com/search?q=alpha%20beta&page=2")
         self.assertEqual(pool.urlopen.call_args.args[1], "/search?q=alpha%20beta&page=2")
 
+    def test_ipv6_target_uses_bracketed_host_header_and_pinned_address(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.stream.return_value = [b"ok"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["2001:4860:4860::8888"]), \
+             mock.patch.object(research.urllib3, "HTTPSConnectionPool", return_value=pool) as ctor:
+            self.assertEqual(research.fetch("https://[2001:4860:4860::8888]/")[0], b"ok")
+        self.assertEqual(ctor.call_args.kwargs["host"], "2001:4860:4860::8888")
+        self.assertEqual(pool.urlopen.call_args.kwargs["headers"]["Host"], "[2001:4860:4860::8888]")
+
     def test_http_connects_to_validated_ipv4(self):
         response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
         response.stream.return_value = [b"ok"]
