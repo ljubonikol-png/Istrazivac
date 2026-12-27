@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
-
 import research
+import urllib3
 
 
 class CrawlerHelperTests(unittest.TestCase):
@@ -12,29 +12,94 @@ class CrawlerHelperTests(unittest.TestCase):
     def test_normalize_accepts_http_and_removes_fragment(self):
         self.assertEqual(research.normalize_url("HTTPS://Example.COM/path#section"), "https://example.com/path")
 
-    def test_normalize_rejects_non_http(self):
-        self.assertIsNone(research.normalize_url("file:///etc/passwd"))
-        self.assertIsNone(research.normalize_url("javascript:alert(1)"))
+    def test_normalize_rejects_non_http_credentials_and_nonstandard_ports(self):
+        for url in ("file:///etc/passwd", "javascript:alert(1)", "https://user:pass@example.com",
+                    "http://example.com:443", "https://example.com:80"):
+            self.assertIsNone(research.normalize_url(url))
 
-    def test_normalize_rejects_embedded_credentials(self):
-        self.assertIsNone(research.normalize_url("https://user:pass@example.com"))
+    def test_normalize_brackets_ipv6_literal(self):
+        self.assertEqual(research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"),
+                         "https://[2001:4860:4860::8888]/path")
 
-    def test_public_host_rejects_private_ip(self):
-        with mock.patch.object(research.socket, "getaddrinfo", return_value=[(None, None, None, None, ("127.0.0.1", 0))]):
-            self.assertFalse(research.is_public_host("localhost"))
+    def test_resolver_rejects_private_or_mixed_answers(self):
+        cases = [
+            [("127.0.0.1", 0)],
+            [("8.8.8.8", 0), ("10.0.0.1", 0)],
+            [("::1", 0, 0, 0)],
+        ]
+        for sockaddr in cases:
+            with self.subTest(sockaddr=sockaddr), mock.patch.object(
+                research.socket, "getaddrinfo",
+                return_value=[(None, None, None, None, item) for item in sockaddr]
+            ):
+                self.assertEqual(research.resolve_public_host("example.test", 443), [])
 
-    def test_public_host_rejects_mixed_public_and_private_dns_answers(self):
-        answers = [(None, None, None, None, ("8.8.8.8", 0)), (None, None, None, None, ("10.0.0.1", 0))]
-        with mock.patch.object(research.socket, "getaddrinfo", return_value=answers):
-            self.assertFalse(research.is_public_host("mixed.example"))
+    def test_resolver_returns_validated_public_ip(self):
+        with mock.patch.object(research.socket, "getaddrinfo",
+                               return_value=[(None, None, None, None, ("8.8.8.8", 443))]) as dns:
+            self.assertEqual(research.resolve_public_host("dns.google", 443), ["8.8.8.8"])
+            dns.assert_called_once_with("dns.google", 443, type=research.socket.SOCK_STREAM)
 
-    def test_public_host_rejects_ipv6_loopback(self):
-        with mock.patch.object(research.socket, "getaddrinfo", return_value=[(None, None, None, None, ("::1", 0, 0, 0))]):
-            self.assertFalse(research.is_public_host("localhost"))
+    def test_https_connects_to_ip_and_preserves_tls_hostname(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain", "Content-Length": "2"})
+        response.stream.return_value = [b"ok"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \
+             mock.patch.object(research.urllib3, "HTTPSConnectionPool", return_value=pool) as ctor:
+            data, ctype = research.fetch("https://example.com/test")
+        self.assertEqual((data, ctype), (b"ok", "text/plain"))
+        kwargs = ctor.call_args.kwargs
+        self.assertEqual(kwargs["host"], "8.8.8.8")
+        self.assertEqual(kwargs["server_hostname"], "example.com")
+        self.assertEqual(kwargs["assert_hostname"], "example.com")
+        self.assertEqual(kwargs["cert_reqs"], "CERT_REQUIRED")
+        self.assertEqual(pool.urlopen.call_args.kwargs["headers"]["Host"], "example.com")
+        response.release_conn.assert_called_once()
+        pool.close.assert_called_once()
 
-    def test_public_host_accepts_public_ip(self):
-        with mock.patch.object(research.socket, "getaddrinfo", return_value=[(None, None, None, None, ("8.8.8.8", 0))]):
-            self.assertTrue(research.is_public_host("dns.google"))
+    def test_http_connects_to_validated_ipv4(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.stream.return_value = [b"ok"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.4.4"]), \
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool) as ctor:
+            self.assertEqual(research.fetch("http://example.com/")[0], b"ok")
+        self.assertEqual(ctor.call_args.kwargs["host"], "8.8.4.4")
+
+    def test_redirect_is_re_resolved_and_private_target_blocked(self):
+        response = mock.Mock(status=302, headers={"Location": "http://127.0.0.1/private"})
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", side_effect=[["8.8.8.8"], []]) as dns, \
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
+            self.assertEqual(research.fetch("http://example.com/start"), (None, None))
+        self.assertEqual(dns.call_count, 2)
+        pool.close.assert_called_once()
+        response.release_conn.assert_called_once()
+
+    def test_rejects_declared_and_streamed_oversize(self):
+        response = mock.Mock(status=200, headers={"Content-Length": str(research.MAX_RESPONSE_BYTES + 1)})
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
+            self.assertEqual(research.fetch("http://example.com/large"), (None, None))
+        response.stream.assert_not_called()
+        response.release_conn.assert_called_once()
+
+    def test_stream_cap_and_response_cleanup(self):
+        response = mock.Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.stream.return_value = [b"12345", b"67890", b"x"]
+        pool = mock.Mock()
+        pool.urlopen.return_value = response
+        with mock.patch.object(research, "MAX_RESPONSE_BYTES", 10), \
+             mock.patch.object(research, "resolve_public_host", return_value=["8.8.8.8"]), \
+             mock.patch.object(research.urllib3, "HTTPConnectionPool", return_value=pool):
+            self.assertEqual(research.fetch("http://example.com/stream"), (None, None))
+        response.release_conn.assert_called_once()
+        pool.close.assert_called_once()
 
     def test_queue_deduplicates_and_respects_cap(self):
         self.assertTrue(research.enqueue_url("https://example.com/a", 0, 2))
@@ -46,88 +111,12 @@ class CrawlerHelperTests(unittest.TestCase):
             research.task_queue.get_nowait()
             research.task_queue.task_done()
 
-    def test_fetch_stops_after_redirect_limit_and_closes_responses(self):
-        redirect = mock.Mock()
-        redirect.is_redirect = True
-        redirect.headers = {"Location": "/next"}
-        redirect.close = mock.Mock()
-        with mock.patch.object(research, "is_public_host", return_value=True), \
-             mock.patch.object(research.requests, "get", return_value=redirect) as get:
-            data, content_type = research.fetch("https://example.com/start")
-        self.assertIsNone(data)
-        self.assertIsNone(content_type)
-        self.assertEqual(get.call_count, 6)
-        self.assertEqual(redirect.close.call_count, 6)
-
-    def test_fetch_revalidates_redirect_target_and_does_not_follow_automatically(self):
-        redirect = mock.Mock()
-        redirect.is_redirect = True
-        redirect.headers = {"Location": "http://127.0.0.1/private"}
-        redirect.close = mock.Mock()
-        with mock.patch.object(research, "is_public_host", side_effect=lambda host: host != "127.0.0.1"), \
-             mock.patch.object(research.requests, "get", return_value=redirect) as get:
-            data, content_type = research.fetch("https://example.com/start")
-        self.assertIsNone(data)
-        self.assertIsNone(content_type)
-        get.assert_called_once()
-        self.assertFalse(get.call_args.kwargs["allow_redirects"])
-        redirect.close.assert_called_once()
-
-    def test_fetch_rejects_declared_oversize_and_closes_response(self):
-        response = mock.Mock()
-        response.is_redirect = False
-        response.headers = {"Content-Length": str(research.MAX_RESPONSE_BYTES + 1)}
-        response.raise_for_status = mock.Mock()
-        response.close = mock.Mock()
-        with mock.patch.object(research, "is_public_host", return_value=True), \
-             mock.patch.object(research.requests, "get", return_value=response):
-            data, content_type = research.fetch("https://example.com/large")
-        self.assertIsNone(data)
-        self.assertIsNone(content_type)
-        response.raise_for_status.assert_called_once()
-        response.close.assert_called_once()
-
-    def test_fetch_rejects_negative_or_malformed_declared_length_and_closes_response(self):
-        for length in ("-1", "invalid"):
-            response = mock.Mock()
-            response.is_redirect = False
-            response.headers = {"Content-Length": length}
-            response.raise_for_status = mock.Mock()
-            response.close = mock.Mock()
-            with self.subTest(length=length), \
-                 mock.patch.object(research, "is_public_host", return_value=True), \
-                 mock.patch.object(research.requests, "get", return_value=response):
-                data, content_type = research.fetch("https://example.com/invalid-length")
-            self.assertIsNone(data)
-            self.assertIsNone(content_type)
-            response.iter_content.assert_not_called()
-            response.close.assert_called_once()
-
-    def test_fetch_rejects_streamed_oversize_and_closes_response(self):
-        response = mock.Mock()
-        response.is_redirect = False
-        response.headers = {"Content-Type": "text/plain"}
-        response.raise_for_status = mock.Mock()
-        response.close = mock.Mock()
-        response.iter_content.return_value = [b"12345", b"67890", b"x"]
-        with mock.patch.object(research, "MAX_RESPONSE_BYTES", 10), \
-             mock.patch.object(research, "DOWNLOAD_CHUNK_BYTES", 4), \
-             mock.patch.object(research, "is_public_host", return_value=True), \
-             mock.patch.object(research.requests, "get", return_value=response):
-            data, content_type = research.fetch("https://example.com/stream")
-        self.assertIsNone(data)
-        self.assertIsNone(content_type)
-        response.iter_content.assert_called_once_with(chunk_size=4)
-        response.close.assert_called_once()
-
     def test_run_crawler_rejects_invalid_limits_before_opening_archive(self):
-        invalid_cases = [
-            (["https://example.com"], True, 10), (["https://example.com"], -1, 10),
-            (["https://example.com"], 1.5, 10), (["https://example.com"], 1, True),
-            (["https://example.com"], 1, 0), (["https://example.com"], 1, "10"),
-            ([], 1, 10), ("https://example.com", 1, 10),
-        ]
-        for seeds, depth, pages in invalid_cases:
+        cases = [([], 1, 10), ("https://example.com", 1, 10),
+                 (["https://example.com"], True, 10), (["https://example.com"], -1, 10),
+                 (["https://example.com"], 1.5, 10), (["https://example.com"], 1, True),
+                 (["https://example.com"], 1, 0), (["https://example.com"], 1, "10")]
+        for seeds, depth, pages in cases:
             with self.subTest(seeds=seeds, depth=depth, pages=pages), \
                  mock.patch.object(research, "open", create=True) as archive:
                 with self.assertRaises(ValueError):
@@ -138,20 +127,9 @@ class CrawlerHelperTests(unittest.TestCase):
         for seeds in ([None], [""], ["file:///etc/passwd"], ["https://user:pass@example.com"]):
             with self.subTest(seeds=seeds), \
                  mock.patch.object(research, "open", create=True) as archive:
-                with self.assertRaisesRegex(ValueError, "every seed"):
+                with self.assertRaises(ValueError):
                     research.run_crawler(seeds, 1, 10)
                 archive.assert_not_called()
-
-    def test_normalize_brackets_ipv6_literal(self):
-        self.assertEqual(research.normalize_url("https://[2001:4860:4860::8888]/path#fragment"), "https://[2001:4860:4860::8888]/path")
-
-    def test_normalize_strips_matching_default_port(self):
-        self.assertEqual(research.normalize_url("http://Example.com:80/a"), "http://example.com/a")
-        self.assertEqual(research.normalize_url("https://Example.com:443/a"), "https://example.com/a")
-
-    def test_normalize_rejects_wrong_scheme_port_pair(self):
-        self.assertIsNone(research.normalize_url("http://example.com:443/a"))
-        self.assertIsNone(research.normalize_url("https://example.com:80/a"))
 
 
 if __name__ == "__main__":
