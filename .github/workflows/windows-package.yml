@@ -11,7 +11,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Test package source
@@ -20,26 +20,64 @@ jobs:
           python -m pip install -r requirements.txt
           python -m compileall -q research.py tests
           python -m unittest discover -s tests -v
-      - name: Create portable Windows package
+      - name: Create and verify portable Windows package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item -Path @('research.py', 'README.md', 'SECURITY.md', 'requirements.txt') -Destination package/
           Copy-Item -Recurse data package/
           @'
           @echo off
+          setlocal
           cd /d "%~dp0"
-          py -3 -m pip install -r requirements.txt
+          where py >nul 2>nul
+          if errorlevel 1 (
+            echo Python 3.11 or newer is required.
+            exit /b 1
+          )
+          py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,11) else 1)"
+          if errorlevel 1 (
+            echo Python 3.11 or newer is required.
+            exit /b 1
+          )
+          if not exist ".venv\Scripts\python.exe" (
+            py -3 -m venv .venv
+            if errorlevel 1 exit /b 1
+          )
+          ".venv\Scripts\python.exe" -m pip install --upgrade pip
           if errorlevel 1 exit /b 1
-          echo Dependencies installed.
-          pause
-          '@ | Set-Content package\INSTALL.bat
+          ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+          if errorlevel 1 exit /b 1
+          if not defined ISTRAZIVAC_ADMIN_PASSWORD (
+            echo Set ISTRAZIVAC_ADMIN_PASSWORD to a password of at least 16 characters before login.
+          )
+          ".venv\Scripts\python.exe" -m streamlit run research.py
+          exit /b %errorlevel%
+          '@ | Set-Content package\START.bat -Encoding ASCII
           @'
           @echo off
+          setlocal
           cd /d "%~dp0"
-          py -3 -m streamlit run research.py
-          '@ | Set-Content package\START.bat
+          if not exist "research.py" (
+            echo research.py is missing. Extract the complete ZIP first.
+            exit /b 1
+          )
+          if not exist "requirements.txt" (
+            echo requirements.txt is missing.
+            exit /b 1
+          )
+          echo The first launch installs dependencies in a local .venv folder.
+          echo Python 3.11 or newer and an internet connection are required.
+          echo Set ISTRAZIVAC_ADMIN_PASSWORD to a password of at least 16 characters.
+          pause
+          call START.bat
+          '@ | Set-Content package\INSTALL.bat -Encoding ASCII
+          if (-not (Test-Path package\research.py)) { throw 'research.py missing.' }
+          if (-not (Test-Path package\requirements.txt)) { throw 'requirements.txt missing.' }
+          if (-not (Test-Path package\data)) { throw 'data directory missing.' }
           Compress-Archive -Path package\* -DestinationPath Istrazivac-Windows.zip -Force
+          if ((Get-Item Istrazivac-Windows.zip).Length -lt 1000) { throw 'Package archive is unexpectedly small.' }
       - uses: actions/upload-artifact@v4
         with:
           name: Istrazivac-Windows-Portable
