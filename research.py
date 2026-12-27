@@ -85,9 +85,20 @@ def normalize_url(url):
             return None
         if parsed.port is not None and parsed.port != (80 if parsed.scheme == "http" else 443):
             return None
-        host = parsed.hostname.rstrip(".").lower()
-        if not host:
+        host = parsed.hostname.rstrip(".")
+        if not host or "%" in host:
             return None
+        # Canonicalize DNS names to ASCII IDNA before DNS resolution and HTTP.
+        try:
+            ip_literal = ipaddress.ip_address(host)
+            host = ip_literal.compressed.lower()
+        except ValueError:
+            host = host.encode("idna").decode("ascii").lower()
+            if len(host) > 253 or any(
+                not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+                for label in host.split(".")
+            ):
+                return None
         # Preserve valid IPv6 authority syntax when normalizing hostnames.
         authority_host = f"[{host}]" if ":" in host else host
         normalized = parsed._replace(fragment="", netloc=authority_host)
